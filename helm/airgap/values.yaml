@@ -1,0 +1,10 @@
+profile: fixture
+images:
+  postgres: ""
+  qdrant: ""
+  llm: ""
+  tools: ""
+storageClass: ""
+nodeHostname: ""
+modelHostPath: ""
+imagePullSecret: ""

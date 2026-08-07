@@ -1,0 +1,116 @@
+{{- range $name, $port := dict "postgres" 5432 "qdrant" 6333 "llm" 8000 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+        app.kubernetes.io/component: {{ $name }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with $.Values.imagePullSecret }}
+      imagePullSecrets:
+        - name: {{ . | quote }}
+      {{- end }}
+      nodeSelector:
+        kubernetes.io/hostname: {{ required "nodeHostname is required" $.Values.nodeHostname | quote }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "airgap.image" (index $.Values.images $name) }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: service
+              containerPort: {{ $port }}
+          {{- if eq $name "postgres" }}
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          {{- else if eq $name "qdrant" }}
+          env:
+            - name: QDRANT__TELEMETRY_DISABLED
+              value: "true"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: service
+          volumeMounts:
+            - name: data
+              mountPath: /qdrant/storage
+          {{- else }}
+          {{- if eq $.Values.profile "fixture" }}
+          command: ["python", "/demo/model.py"]
+          {{- else if eq $.Values.profile "vllm" }}
+          args: ["--model", "/model", "--served-model-name", "offline-model", "--host", "0.0.0.0", "--port", "8000"]
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          {{- else }}
+          {{- fail "profile must be fixture or vllm" }}
+          {{- end }}
+          env:
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+            - name: VLLM_NO_USAGE_STATS
+              value: "1"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: service
+            failureThreshold: 90
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: service
+          volumeMounts:
+            - name: model
+              mountPath: /model
+              readOnly: true
+            - name: demo
+              mountPath: /demo
+              readOnly: true
+            - name: shared-memory
+              mountPath: /dev/shm
+          {{- end }}
+      volumes:
+        {{- if eq $name "llm" }}
+        - name: model
+          hostPath:
+            path: {{ required "modelHostPath is required" $.Values.modelHostPath | quote }}
+            type: Directory
+        - name: demo
+          configMap:
+            name: airgap-demo
+        - name: shared-memory
+          emptyDir:
+            medium: Memory
+        {{- else }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}-data
+        {{- end }}
+{{- end }}

@@ -1,0 +1,62 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: airgap-smoke
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 240
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: smoke
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecret }}
+      imagePullSecrets:
+        - name: {{ . | quote }}
+      {{- end }}
+      nodeSelector:
+        kubernetes.io/hostname: {{ .Values.nodeHostname | quote }}
+      initContainers:
+        - name: postgres-check
+          image: {{ include "airgap.image" .Values.images.postgres }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: password
+            - name: PGCONNECT_TIMEOUT
+              value: "5"
+          command: ["/bin/sh", "-eu", "-c"]
+          args:
+            - |
+              psql -h postgres -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+              CREATE TABLE IF NOT EXISTS offline_demo (id integer PRIMARY KEY, message text NOT NULL);
+              INSERT INTO offline_demo VALUES (1, 'offline ready') ON CONFLICT (id) DO NOTHING;
+              SQL
+              result="$(psql -h postgres -U postgres -v ON_ERROR_STOP=1 -Atc 'SELECT message FROM offline_demo WHERE id = 1')"
+              test "$result" = 'offline ready'
+              printf '%s\n' 'Verified PostgreSQL insert and read.'
+      containers:
+        - name: stack-check
+          image: {{ include "airgap.image" .Values.images.tools }}
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/demo/smoke.py"]
+          env:
+            - name: MODEL_PROFILE
+              value: {{ .Values.profile | quote }}
+          volumeMounts:
+            - name: demo
+              mountPath: /demo
+              readOnly: true
+      volumes:
+        - name: demo
+          configMap:
+            name: airgap-demo

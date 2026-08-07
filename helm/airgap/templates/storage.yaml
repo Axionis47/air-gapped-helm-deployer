@@ -1,0 +1,16 @@
+{{- range $component := list "postgres" "qdrant" }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $component }}-data
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ required "storageClass is required" $.Values.storageClass | quote }}
+  resources:
+    requests:
+      storage: 1Gi
+{{- end }}
